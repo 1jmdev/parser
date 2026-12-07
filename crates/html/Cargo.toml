@@ -1,0 +1,12 @@
+[package]
+name = "html"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

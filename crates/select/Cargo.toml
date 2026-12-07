@@ -1,0 +1,14 @@
+[package]
+name = "select"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+css.workspace = true
+engine.workspace = true
+html.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
