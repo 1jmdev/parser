@@ -181,10 +181,11 @@ fn compile_compound(compound: &Compound, document: &Document) -> Test {
                 if test.id.as_ref().is_some_and(|existing| existing != id) {
                     test.never = true;
                 }
+                test.bloom |= Key::from_bytes(id.as_bytes(), false).id_bloom();
                 test.id = Some(id.clone());
             }
             Simple::Class(class) => {
-                test.bloom |= Key::from_bytes(class.as_bytes(), false).bloom_bit();
+                test.bloom |= Key::from_bytes(class.as_bytes(), false).class_bloom();
                 classes.push(class.clone());
             }
             Simple::Attribute(attribute) => match document.attribute_atom(&attribute.name) {

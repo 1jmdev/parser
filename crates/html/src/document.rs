@@ -217,7 +217,7 @@ impl Document {
             .map(|index| self.tree.attribute_values[range.start + index as u32])
     }
 
-    /// Returns the 32-bit bloom filter of the element's class names.
+    /// Returns the 32-bit bloom filter of the element's class names and id.
     #[inline]
     pub fn class_bloom(&self, node: u32) -> u32 {
         self.tree.blooms[node]
@@ -225,8 +225,8 @@ impl Document {
 
     /// Reports whether the element's `class` attribute contains `class`.
     pub fn has_class(&self, node: u32, class: &str) -> bool {
-        let bit = Key::from_bytes(class.as_bytes(), false).bloom_bit();
-        self.tree.blooms[node] & bit != 0
+        let bits = Key::from_bytes(class.as_bytes(), false).class_bloom();
+        self.tree.blooms[node] & bits == bits
             && self
                 .attribute(node, attr::CLASS)
                 .is_some_and(|value| value.split_ascii_whitespace().any(|name| name == class))

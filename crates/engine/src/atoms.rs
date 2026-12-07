@@ -111,10 +111,16 @@ impl Key {
             ^ (self.len as u64).rotate_left(56)
     }
 
-    /// Returns the single bit this name sets in a 32-bit bloom filter.
+    /// Returns the two bits a class name sets in a 32-bit bloom filter.
     #[inline]
-    pub const fn bloom_bit(&self) -> u32 {
-        1 << (self.mix().wrapping_mul(BLOOM_SEED) >> 59)
+    pub const fn class_bloom(&self) -> u32 {
+        bloom(self.mix())
+    }
+
+    /// Returns the two bits an id sets in the same filter, hashed apart from class names.
+    #[inline]
+    pub const fn id_bloom(&self) -> u32 {
+        bloom(!self.mix())
     }
 
     #[inline]
@@ -407,4 +413,9 @@ const fn place<const N: usize, const S: usize, const P: usize>(
         size -= 1;
     }
     Some((pilots, slots))
+}
+
+const fn bloom(mix: u64) -> u32 {
+    let hash = mix.wrapping_mul(BLOOM_SEED);
+    1 << (hash >> 59) | 1 << ((hash >> 54) & 31)
 }

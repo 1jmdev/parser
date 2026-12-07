@@ -1,6 +1,8 @@
 //! The lexer: a state machine whose states are stop sets, fused with the builder so tags go
 //! straight into the tape on `>`.
 
+use std::borrow::Cow;
+
 use engine::{ClassSet, Cursor, Key, Source, Span, Workspace, classes};
 
 use crate::{
@@ -222,19 +224,26 @@ impl Lexer<'_> {
         tree.attribute_values.push(value);
         if atom == attr::CLASS {
             *bloom |= self.class_bloom(value);
+        } else if atom == attr::ID {
+            *bloom |= Key::from_bytes(self.decoded(value).as_bytes(), false).id_bloom();
         }
     }
 
     fn class_bloom(&self, value: Span) -> u32 {
+        self.decoded(value)
+            .split_ascii_whitespace()
+            .fold(0, |bloom, class| {
+                bloom | Key::from_bytes(class.as_bytes(), false).class_bloom()
+            })
+    }
+
+    fn decoded(&self, value: Span) -> Cow<'_, str> {
         let text = self.source.text(value);
-        let text = if value.is_dirty() {
+        if value.is_dirty() {
             entities::decode(text, Context::Attribute)
         } else {
             text.into()
-        };
-        text.split_ascii_whitespace().fold(0, |bloom, class| {
-            bloom | Key::from_bytes(class.as_bytes(), false).bloom_bit()
-        })
+        }
     }
 
     /// RAW TEXT state: stops only on `<` (and `&` for RCDATA) and checks for the end tag with
