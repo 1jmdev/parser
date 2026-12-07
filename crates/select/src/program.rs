@@ -35,6 +35,8 @@ pub(crate) enum Op {
 pub(crate) struct Program {
     pub(crate) ops: Box<[Op]>,
     pub(crate) specificity: Specificity,
+    /// Whether the program is compounds joined only by descendant combinators.
+    pub(crate) chain: bool,
     /// Where `:has()` candidates lie relative to the subject.
     pub(crate) reach: Reach,
 }
@@ -42,6 +44,8 @@ pub(crate) struct Program {
 /// Candidate region for a relative selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
+    Children,
+    Next,
     Descendants,
     FollowingSiblings,
 }
@@ -51,6 +55,9 @@ pub(crate) enum Reach {
 pub(crate) struct Test {
     pub(crate) tag: Option<Atom>,
     pub(crate) never: bool,
+    /// Whether classes, an id, attributes or pseudo-classes remain to check after the tag
+    /// and bloom.
+    pub(crate) detailed: bool,
     pub(crate) id: Option<Box<str>>,
     pub(crate) classes: Box<[Box<str>]>,
     /// Union of the class bloom bits; elements lacking any of them cannot match.
@@ -128,13 +135,24 @@ pub(crate) fn compile(selector: &Selector, document: &Document) -> Program {
         ops.push(Op::Scope);
     }
     ops.push(Op::Accept);
-    let reach = match selector.leading() {
-        Some(Combinator::NextSibling | Combinator::SubsequentSibling) => Reach::FollowingSiblings,
+    let reach = match (selector.leading(), compounds.len()) {
+        (Some(Combinator::Child), 1) => Reach::Children,
+        (Some(Combinator::NextSibling), 1) => Reach::Next,
+        (Some(Combinator::NextSibling | Combinator::SubsequentSibling), _) => {
+            Reach::FollowingSiblings
+        }
         _ => Reach::Descendants,
     };
+    let chain = ops.len() >= 4
+        && ops.len() % 2 == 0
+        && ops[1..ops.len() - 1]
+            .iter()
+            .step_by(2)
+            .all(|op| matches!(op, Op::Ancestor));
     Program {
         ops: ops.into_boxed_slice(),
         specificity: selector.specificity(),
+        chain,
         reach,
     }
 }
@@ -203,6 +221,10 @@ fn compile_compound(compound: &Compound, document: &Document) -> Test {
         }
     }
     test.classes = classes.into_boxed_slice();
+    test.detailed = !test.classes.is_empty()
+        || test.id.is_some()
+        || !attributes.is_empty()
+        || !pseudos.is_empty();
     test.attributes = attributes.into_boxed_slice();
     test.pseudos = pseudos.into_boxed_slice();
     test

@@ -125,33 +125,105 @@ impl<'d> Matcher<'d> {
     /// Visits candidates for the rightmost compound that the whole program accepts, until
     /// `visit` returns false.
     fn scan(&self, program: &Program, range: Range<u32>, mut visit: impl FnMut(u32) -> bool) {
-        let Some(Op::Match(test)) = program.ops.first() else {
+        match &*program.ops {
+            [Op::Match(test), Op::Accept] => {
+                self.candidates(test, range, visit);
+            }
+            ops if range.start == 0 && program.chain => self.chain(ops, range, &mut visit),
+            [Op::Match(test), rest @ ..] => {
+                self.candidates(test, range, |node| {
+                    !self.run(rest, node, None) || visit(node)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs a descendant-only chain top-down: each compound narrows the region to the
+    /// subtrees of its outermost matches, scanned with the same column kernels.
+    fn chain(&self, ops: &[Op], range: Range<u32>, visit: &mut impl FnMut(u32) -> bool) {
+        let mut regions = vec![range];
+        let mut next = Vec::new();
+        for op in ops[2..].iter().rev().skip(1).step_by(2) {
+            let Op::Match(test) = op else {
+                return;
+            };
+            for region in &regions {
+                let mut at = region.start;
+                while at < region.end {
+                    let mut found = None;
+                    self.candidates(test, at..region.end, |node| {
+                        found = Some(node);
+                        false
+                    });
+                    let Some(node) = found else {
+                        break;
+                    };
+                    at = self.document.end(node);
+                    next.push(node + 1..at);
+                }
+            }
+            std::mem::swap(&mut regions, &mut next);
+            next.clear();
+        }
+        let Op::Match(test) = &ops[0] else {
             return;
         };
-        if test.never {
-            return;
-        }
-        let end = range.end as usize;
-        let mut at = range.start as usize;
-        loop {
-            let found = if let Some(tag) = test.tag {
-                self.kernel.find_u16(&self.document.atoms()[at..end], tag.0)
-            } else if test.bloom != 0 {
-                self.kernel
-                    .find_superset_u32(&self.document.blooms()[at..end], test.bloom)
-            } else {
-                self.document.kinds()[at..end]
-                    .iter()
-                    .position(|&kind| kind == NodeKind::Element as u8)
-            };
-            let Some(offset) = found else {
-                return;
-            };
-            let node = (at + offset) as u32;
-            if self.run(&program.ops, node, None) && !visit(node) {
+        for region in regions {
+            if !self.candidates(test, region, &mut *visit) {
                 return;
             }
-            at += offset + 1;
+        }
+    }
+
+    /// Visits elements in `range` that pass `test`, until `visit` returns false; returns
+    /// false when stopped early.
+    fn candidates(
+        &self,
+        test: &Test,
+        range: Range<u32>,
+        mut visit: impl FnMut(u32) -> bool,
+    ) -> bool {
+        if test.never {
+            return true;
+        }
+        let start = range.start as usize;
+        let range = start..range.end as usize;
+        let document = self.document;
+        // Callers of `visit` have checked the tag and the bloom already.
+        let mut visit = |offset: usize| {
+            let node = (start + offset) as u32;
+            (test.detailed && !self.verify(test, node)) || visit(node)
+        };
+        if range.len() < 32 {
+            let atoms = &document.atoms()[range.clone()];
+            let blooms = &document.blooms()[range.clone()];
+            let kinds = &document.kinds()[range];
+            let bloom = |offset: usize| blooms[offset] & test.bloom == test.bloom;
+            return match test.tag {
+                Some(tag) => (0..atoms.len())
+                    .all(|offset| !(atoms[offset] == tag.0 && bloom(offset)) || visit(offset)),
+                None => (0..kinds.len()).all(|offset| {
+                    !(kinds[offset] == NodeKind::Element as u8 && bloom(offset)) || visit(offset)
+                }),
+            };
+        }
+        let atoms = &document.atoms()[range.clone()];
+        match test.tag {
+            Some(tag) if test.bloom != 0 => {
+                let blooms = &document.blooms()[range];
+                self.kernel
+                    .scan_tagged(atoms, tag.0, blooms, test.bloom, visit)
+            }
+            Some(tag) => self.kernel.scan_u16(atoms, tag.0, visit),
+            None if test.bloom != 0 => {
+                self.kernel
+                    .scan_superset_u32(&document.blooms()[range], test.bloom, visit)
+            }
+            None => document.kinds()[range]
+                .iter()
+                .enumerate()
+                .all(|(offset, &kind)| kind != NodeKind::Element as u8 || visit(offset)),
         }
     }
 
@@ -215,6 +287,12 @@ impl<'d> Matcher<'d> {
         {
             return false;
         }
+        !test.detailed || self.verify(test, node)
+    }
+
+    /// Checks everything of `test` beyond the tag and the bloom.
+    fn verify(&self, test: &Test, node: u32) -> bool {
+        let document = self.document;
         if !test.classes.is_empty() {
             let Some(classes) = document.attribute(node, attr::CLASS) else {
                 return false;
@@ -236,41 +314,52 @@ impl<'d> Matcher<'d> {
     }
 
     fn attribute(&self, test: &AttributeTest, node: u32) -> bool {
-        let Some(value) = self.document.attribute(node, test.atom) else {
+        let Some(span) = self.document.attribute_value(node, test.atom) else {
             return false;
         };
+        let Some(operator) = test.operator else {
+            return true;
+        };
         let expected = &*test.value;
+        let raw = self.document.source().text(span);
+        // Escapes past the compared prefix cannot change the result.
+        let value = match span.is_dirty()
+            && !(operator == AttributeOperator::Prefix
+                && !raw.as_bytes()[..expected.len().min(raw.len())].contains(&b'&'))
+        {
+            true => html::decode(raw, html::Context::Attribute),
+            false => raw.into(),
+        };
         let same = |left: &str, right: &str| match test.case_insensitive {
             true => left.eq_ignore_ascii_case(right),
             false => left == right,
         };
         let len = expected.len();
-        match test.operator {
-            None => true,
-            Some(AttributeOperator::Equals) => same(&value, expected),
-            Some(AttributeOperator::Includes) => {
+        match operator {
+            AttributeOperator::Equals => same(&value, expected),
+            AttributeOperator::Includes => {
                 !expected.is_empty()
                     && !expected.contains(|c: char| c.is_ascii_whitespace())
                     && value
                         .split_ascii_whitespace()
                         .any(|word| same(word, expected))
             }
-            Some(AttributeOperator::DashMatch) => {
+            AttributeOperator::DashMatch => {
                 same(&value, expected)
                     || (value.as_bytes().get(len) == Some(&b'-')
                         && value.get(..len).is_some_and(|head| same(head, expected)))
             }
-            Some(AttributeOperator::Prefix) => {
+            AttributeOperator::Prefix => {
                 len > 0 && value.get(..len).is_some_and(|head| same(head, expected))
             }
-            Some(AttributeOperator::Suffix) => {
+            AttributeOperator::Suffix => {
                 len > 0
                     && value.len() >= len
                     && value
                         .get(value.len() - len..)
                         .is_some_and(|tail| same(tail, expected))
             }
-            Some(AttributeOperator::Substring) => {
+            AttributeOperator::Substring => {
                 len > 0
                     && value
                         .as_bytes()
@@ -360,15 +449,29 @@ impl<'d> Matcher<'d> {
     }
 
     fn any(&self, programs: &[Program], node: u32) -> bool {
-        programs
-            .iter()
-            .any(|program| self.run(&program.ops, node, None))
+        programs.iter().any(|program| match &*program.ops {
+            [Op::Match(test), Op::Accept] => self.test(test, node),
+            ops => self.run(ops, node, None),
+        })
     }
 
     /// Evaluates one relative selector of `:has()` with the subject as its scope.
     fn has(&self, program: &Program, subject: u32) -> bool {
         let document = self.document;
+        let accept = |node| self.run(&program.ops, node, Some(subject));
         let candidates = match program.reach {
+            Reach::Children => {
+                return document
+                    .children(subject)
+                    .any(|child| document.is_element(child) && accept(child));
+            }
+            Reach::Next => {
+                return std::iter::successors(document.next_sibling(subject), |&sibling| {
+                    document.next_sibling(sibling)
+                })
+                .find(|&sibling| document.is_element(sibling))
+                .is_some_and(accept);
+            }
             Reach::Descendants => subject + 1..document.end(subject),
             Reach::FollowingSiblings => {
                 let end = document
@@ -377,9 +480,12 @@ impl<'d> Matcher<'d> {
                 document.end(subject)..end
             }
         };
-        candidates
-            .filter(|&candidate| document.is_element(candidate))
-            .any(|candidate| self.run(&program.ops, candidate, Some(subject)))
+        let Some((Op::Match(test), rest)) = program.ops.split_first() else {
+            return false;
+        };
+        !self.candidates(test, candidates, |node| {
+            !self.run(rest, node, Some(subject))
+        })
     }
 
     /// Counts previous element siblings satisfying `test`.
