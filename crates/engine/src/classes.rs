@@ -81,6 +81,18 @@ impl<C> ClassSet<C> {
         self.bits
     }
 
+    /// Combines the class planes of one block into the mask of bytes in this set.
+    #[inline]
+    pub fn select(self, planes: &[u64; 8]) -> u64 {
+        let mut bits = self.bits;
+        let mut mask = 0;
+        while bits != 0 {
+            mask |= planes[(bits.trailing_zeros() & 7) as usize];
+            bits &= bits - 1;
+        }
+        mask
+    }
+
     /// Returns the union of both sets, usable in constant expressions.
     #[inline]
     #[must_use]

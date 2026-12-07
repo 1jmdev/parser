@@ -89,13 +89,7 @@ impl<'s, C: ByteClasses> Cursor<'s, C> {
 
     #[inline]
     fn select(&self, set: ClassSet<C>) -> u64 {
-        let mut bits = set.bits();
-        let mut want = self.sentinel;
-        while bits != 0 {
-            want |= self.planes[(bits.trailing_zeros() & 7) as usize];
-            bits &= bits - 1;
-        }
-        want
+        set.select(&self.planes) | self.sentinel
     }
 
     /// Loads the planes of the block at `base`; `seek` never passes the block holding `len`
