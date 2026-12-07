@@ -5,11 +5,14 @@ use std::{borrow::Cow, ops::Range};
 use engine::{Atom, Column, Interner, Key, Source, Span, Workspace};
 
 use crate::{
+    doctype::{Doctype, QuirksMode},
     entities::{self, Context},
     error::Result,
     lexer,
-    node::{Attribute, Attributes, Children, Node, NodeKind},
+    names::{self, Names},
+    node::{Attribute, Attributes, Children, Namespace, Node, NodeKind},
     tags::{ATTRS, TAGS, attr},
+    tree::{FragmentContext, OWNED},
 };
 
 /// Marks a node without a parent.
@@ -20,36 +23,73 @@ pub(crate) const NO_PARENT: u32 = u32::MAX;
 pub(crate) struct Tree {
     pub(crate) kinds: Column<u8>,
     pub(crate) atoms: Column<u16>,
+    pub(crate) namespaces: Column<u8>,
     pub(crate) parents: Column<u32>,
     pub(crate) ends: Column<u32>,
     pub(crate) spans: Column<Span>,
     pub(crate) attribute_starts: Column<u32>,
+    pub(crate) attribute_ends: Column<u32>,
     pub(crate) blooms: Column<u32>,
     pub(crate) attribute_atoms: Column<u16>,
     pub(crate) attribute_names: Column<Span>,
     pub(crate) attribute_values: Column<Span>,
     pub(crate) tag_interner: Interner,
     pub(crate) attribute_interner: Interner,
+    pub(crate) tag_names: Names,
+    pub(crate) attribute_names_lower: Names,
+    /// Text the builder had to decode or join, referenced by spans of `OWNED` nodes.
+    pub(crate) owned: String,
+    pub(crate) doctype: Option<Doctype>,
+    pub(crate) quirks: QuirksMode,
 }
 
 impl Tree {
     fn clear(&mut self) {
         self.kinds.clear();
         self.atoms.clear();
+        self.namespaces.clear();
         self.parents.clear();
         self.ends.clear();
         self.spans.clear();
         self.attribute_starts.clear();
+        self.attribute_ends.clear();
         self.blooms.clear();
         self.attribute_atoms.clear();
         self.attribute_names.clear();
         self.attribute_values.clear();
         self.tag_interner.clear();
         self.attribute_interner.clear();
+        self.tag_names.clear();
+        self.attribute_names_lower.clear();
+        self.owned.clear();
+        self.doctype = None;
+        self.quirks = QuirksMode::NoQuirks;
+    }
+}
+
+/// How a document is parsed.
+#[derive(Debug, Clone, Copy)]
+pub struct Options<'a> {
+    /// Whether scripting is enabled, which makes `noscript` content raw text, as in browsers.
+    pub scripting: bool,
+    /// Parses a fragment as the content of an element with this namespace and tag name.
+    pub context: Option<(Namespace, &'a str)>,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            scripting: true,
+            context: None,
+        }
     }
 }
 
 /// A parsed HTML document.
+///
+/// Parsing follows the WHATWG tree construction algorithm, so every document has `html`,
+/// `head` and `body` elements. The children of a `template` element are its template
+/// contents.
 ///
 /// Node `i` owns the subtree `[i, end(i))`; its first child is `i + 1` when that lies inside
 /// the subtree, and its next sibling is `end(i)`. Text is never copied: spans point into the
@@ -57,8 +97,8 @@ impl Tree {
 ///
 /// ```ignore
 /// let document = Document::parse("<ul><li>a<li>b</ul><p>x")?;
-/// assert_eq!(document.end(0), 5);
-/// assert_eq!(document.text(2), "a");
+/// assert_eq!(document.end(0), 10);
+/// assert_eq!(document.text(5), "a");
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Document {
@@ -84,10 +124,66 @@ impl Document {
     ///
     /// Fails only when the input exceeds [`engine::MAX_LEN`].
     pub fn parse_with(&mut self, workspace: &mut Workspace, text: &str) -> Result<()> {
+        self.parse_with_options(workspace, text, Options::default())
+    }
+
+    /// Parses `text` as the content of a context element, as `innerHTML` does.
+    ///
+    /// ```ignore
+    /// let fragment = Document::parse_fragment("<td>a", Namespace::Html, "tr")?;
+    /// assert_eq!(fragment.name(0), "td");
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the input exceeds [`engine::MAX_LEN`].
+    pub fn parse_fragment(text: &str, namespace: Namespace, context: &str) -> Result<Self> {
+        let mut document = Self::default();
+        let options = Options {
+            context: Some((namespace, context)),
+            ..Options::default()
+        };
+        document.parse_with_options(&mut Workspace::new(), text, options)?;
+        Ok(document)
+    }
+
+    /// Parses `text` into this document with explicit options.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the input exceeds [`engine::MAX_LEN`].
+    pub fn parse_with_options(
+        &mut self,
+        workspace: &mut Workspace,
+        text: &str,
+        options: Options<'_>,
+    ) -> Result<()> {
         self.source.refill(text)?;
         self.tree.clear();
-        lexer::run(&self.source, &mut self.tree, workspace);
+        let context = options.context.map(|(namespace, name)| FragmentContext {
+            namespace,
+            atom: TAGS
+                .lookup(&Key::from_bytes(name.as_bytes(), true), name.as_bytes())
+                .unwrap_or(Atom::NONE),
+        });
+        lexer::run(
+            &self.source,
+            &mut self.tree,
+            workspace,
+            options.scripting,
+            context,
+        );
         Ok(())
+    }
+
+    /// Returns the DOCTYPE the document started with.
+    pub fn doctype(&self) -> Option<&Doctype> {
+        self.tree.doctype.as_ref()
+    }
+
+    /// Returns the compatibility mode the DOCTYPE selected.
+    pub fn quirks_mode(&self) -> QuirksMode {
+        self.tree.quirks
     }
 
     pub fn source(&self) -> &Source {
@@ -114,6 +210,11 @@ impl Document {
     #[inline]
     pub fn kind(&self, node: u32) -> NodeKind {
         NodeKind::from_u8(self.tree.kinds[node])
+    }
+
+    #[inline]
+    pub fn namespace(&self, node: u32) -> Namespace {
+        Namespace::from_u8(self.tree.namespaces[node])
     }
 
     #[inline]
@@ -172,16 +273,32 @@ impl Document {
         Children::new(self, 0, self.len())
     }
 
-    /// Returns the tag name: canonical lowercase for known tags, as written otherwise.
+    /// Returns the tag name: lowercase, with the SVG case adjustments such as `clipPath`.
     pub fn name(&self, node: u32) -> &str {
         let atom = self.atom(node);
-        TAGS.name(atom)
-            .unwrap_or_else(|| self.source.text(self.tree.spans[node]))
+        let name = TAGS
+            .name(atom)
+            .or_else(|| {
+                let index = atom.0.checked_sub(Atom::FIRST_DYNAMIC)? as usize;
+                (index < self.tree.tag_names.len()).then(|| self.tree.tag_names.get(index))
+            })
+            .unwrap_or_else(|| self.source.text(self.tree.spans[node]));
+        names::element(self.namespace(node), name).unwrap_or(name)
+    }
+
+    /// Reports whether the node's text was decoded or joined by the parser rather than
+    /// borrowed from the source.
+    pub(crate) fn is_owned(&self, node: u32) -> bool {
+        self.tree.kinds[node] & OWNED != 0
     }
 
     /// Returns the decoded content of a text, comment or doctype node.
     pub fn text(&self, node: u32) -> Cow<'_, str> {
-        self.decode(self.tree.spans[node], Context::Text)
+        let span = self.tree.spans[node];
+        if self.is_owned(node) {
+            return Cow::Borrowed(&self.tree.owned[span.range()]);
+        }
+        self.decode(span, Context::Text)
     }
 
     /// Concatenates the decoded text of every text node in the subtree.
@@ -194,7 +311,7 @@ impl Document {
 
     /// Iterates an element's attributes in source order.
     pub fn attributes(&self, node: u32) -> Attributes<'_> {
-        Attributes::new(self, self.attribute_range(node))
+        Attributes::new(self, self.attribute_range(node), self.namespace(node))
     }
 
     /// Returns the decoded value of an attribute by atom.
@@ -278,23 +395,27 @@ impl Document {
     }
 
     pub(crate) fn attribute_range(&self, node: u32) -> Range<u32> {
-        let start = self.tree.attribute_starts[node];
-        let end = self
-            .tree
-            .attribute_starts
-            .get(node as usize + 1)
-            .copied()
-            .unwrap_or(self.tree.attribute_atoms.len());
-        start..end
+        self.tree.attribute_starts[node]..self.tree.attribute_ends[node]
     }
 
-    pub(crate) fn attribute_at(&self, index: u32) -> Attribute<'_> {
+    pub(crate) fn attribute_at(&self, index: u32, namespace: Namespace) -> Attribute<'_> {
         Attribute::new(
             self,
             Atom(self.tree.attribute_atoms[index]),
-            self.tree.attribute_names[index],
+            namespace,
             self.tree.attribute_values[index],
         )
+    }
+
+    /// Returns the lowercase name of an attribute atom.
+    pub(crate) fn attribute_name(&self, atom: Atom) -> &str {
+        ATTRS.name(atom).unwrap_or_else(|| {
+            let index = atom.0.wrapping_sub(Atom::FIRST_DYNAMIC) as usize;
+            match index < self.tree.attribute_names_lower.len() {
+                true => self.tree.attribute_names_lower.get(index),
+                false => "",
+            }
+        })
     }
 
     pub(crate) fn decode(&self, span: Span, context: Context) -> Cow<'_, str> {

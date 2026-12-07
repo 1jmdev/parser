@@ -6,10 +6,12 @@ use crate::{
     document::Document,
     node::NodeKind,
     rules::{self, VOID},
+    tags::tag,
 };
 
 /// Writes the tree as HTML with every implied end tag made explicit. Text and attribute
-/// values are written exactly as they appear in the source.
+/// values are written as they appear in the source; text the parser joined or rewrote is
+/// escaped.
 ///
 /// ```ignore
 /// let document = Document::parse("<ul><li>a<li>b</ul>")?;
@@ -31,12 +33,20 @@ impl fmt::Display for Document {
                         }
                     }
                     f.write_str(">")?;
-                    if !rules::of(self.atom(node)).has(VOID) {
+                    if rules::of(self.atom(node)) & VOID == 0 {
                         open.push(node);
                     }
                 }
+                NodeKind::Text if self.is_owned(node) && !in_raw_text(self, node) => f.write_str(
+                    &self
+                        .text(node)
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;"),
+                )?,
+                NodeKind::Text if self.is_owned(node) => f.write_str(&self.text(node))?,
                 NodeKind::Text => f.write_str(self.source().text(self.span(node)))?,
-                NodeKind::Comment => write!(f, "<!--{}-->", self.source().text(self.span(node)))?,
+                NodeKind::Comment => write!(f, "<!--{}-->", self.text(node))?,
                 NodeKind::Doctype => {
                     write!(f, "<!DOCTYPE {}>", self.source().text(self.span(node)))?
                 }
@@ -60,4 +70,21 @@ fn close_ended(
         write!(f, "</{}>", document.name(top))?;
     }
     Ok(())
+}
+
+/// Reports whether a text node's parent writes its content unescaped.
+fn in_raw_text(document: &Document, node: u32) -> bool {
+    document.parent(node).is_some_and(|parent| {
+        matches!(
+            document.atom(parent),
+            tag::SCRIPT
+                | tag::STYLE
+                | tag::XMP
+                | tag::IFRAME
+                | tag::NOEMBED
+                | tag::NOFRAMES
+                | tag::NOSCRIPT
+                | tag::PLAINTEXT
+        )
+    })
 }
