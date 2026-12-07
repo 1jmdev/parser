@@ -31,7 +31,9 @@ pub enum Context {
 /// assert_eq!(decode("a &lt; b &#x41;", Context::Text), "a < b A");
 /// ```
 pub fn decode(text: &str, context: Context) -> Cow<'_, str> {
-    let Some(first) = text.find('&') else {
+    let special =
+        |byte: u8| byte == b'&' || byte == b'\r' || (byte == 0 && context == Context::Attribute);
+    let Some(first) = text.bytes().position(special) else {
         return Cow::Borrowed(text);
     };
     let mut decoded = String::with_capacity(text.len());
@@ -40,20 +42,30 @@ pub fn decode(text: &str, context: Context) -> Cow<'_, str> {
     loop {
         decoded.push_str(&rest[..at]);
         let after = &rest[at + 1..];
-        match reference(after.as_bytes(), context) {
-            Some((consumed, replacement)) => {
-                match replacement {
-                    Replacement::Char(character) => decoded.push(character),
-                    Replacement::Text(text) => decoded.push_str(text),
+        rest = match rest.as_bytes()[at] {
+            b'\r' => {
+                decoded.push('\n');
+                after.strip_prefix('\n').unwrap_or(after)
+            }
+            0 => {
+                decoded.push(char::REPLACEMENT_CHARACTER);
+                after
+            }
+            _ => match reference(after.as_bytes(), context) {
+                Some((consumed, replacement)) => {
+                    match replacement {
+                        Replacement::Char(character) => decoded.push(character),
+                        Replacement::Text(text) => decoded.push_str(text),
+                    }
+                    &after[consumed..]
                 }
-                rest = &after[consumed..];
-            }
-            None => {
-                decoded.push('&');
-                rest = after;
-            }
-        }
-        match rest.find('&') {
+                None => {
+                    decoded.push('&');
+                    after
+                }
+            },
+        };
+        match rest.bytes().position(special) {
             Some(next) => at = next,
             None => {
                 decoded.push_str(rest);
@@ -101,7 +113,7 @@ fn numeric(after: &[u8]) -> Option<(usize, Replacement)> {
 
 fn code_point(value: u32) -> char {
     match value {
-        0 => char::REPLACEMENT_CHARACTER,
+        0 | 0xd800..=0xdfff | 0x11_0000.. => char::REPLACEMENT_CHARACTER,
         0x80..=0x9f => WINDOWS_1252[(value - 0x80) as usize],
         _ => char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER),
     }
