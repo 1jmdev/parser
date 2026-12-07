@@ -53,6 +53,27 @@ impl<T> Column<T> {
     }
 
     #[inline]
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    /// Appends a value without checking capacity.
+    ///
+    /// # Safety
+    ///
+    /// The column must have spare capacity.
+    #[inline]
+    pub unsafe fn push_unchecked(&mut self, value: T) {
+        let len = self.0.len();
+        // SAFETY: the caller guarantees `len < capacity`, so the slot is allocated, and it is
+        // initialized before the length covers it.
+        unsafe {
+            self.0.as_mut_ptr().add(len).write(value);
+            self.0.set_len(len + 1);
+        }
+    }
+
+    #[inline]
     pub fn as_slice(&self) -> &[T] {
         &self.0
     }
