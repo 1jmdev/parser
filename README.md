@@ -95,19 +95,19 @@ selector.
 
 | selector                 | ours    | selectors (scraper) | speedup |
 | ------------------------ | ------- | ------------------- | ------- |
-| `a`                      | 24.2 µs | 143 µs              | 5.9×    |
-| `.reference`             | 48.6 µs | 140 µs              | 2.9×    |
-| `#content`               | 101 µs  | 127 µs              | 1.3×    |
-| `a.external.text`        | 23.6 µs | 136 µs              | 5.7×    |
-| `div p`                  | 4.3 µs  | 135 µs              | 32×     |
-| `ul > li`                | 13.1 µs | 139 µs              | 11×     |
-| `.mw-heading ~ p`        | 6.1 µs  | 133 µs              | 22×     |
-| `a[href^='https']`       | 61.7 µs | 163 µs              | 2.6×    |
-| `li:nth-child(2n+1)`     | 10.2 µs | 151 µs              | 15×     |
-| `a:not(.external)`       | 43.3 µs | 165 µs              | 3.8×    |
-| `h1, h2, h3, h4`         | 3.3 µs  | 411 µs              | 123×    |
-| `li:has(> a)`            | 35.5 µs | 171 µs              | 4.8×    |
-| `body div ul li a span`  | 400 µs  | 735 µs              | 1.8×    |
+| `a`                      | 17.7 µs | 129 µs              | 7.3×    |
+| `.reference`             | 13.5 µs | 138 µs              | 10×     |
+| `#content`               | 2.1 µs  | 131 µs              | 61×     |
+| `a.external.text`        | 22.0 µs | 131 µs              | 6.0×    |
+| `div p`                  | 3.0 µs  | 129 µs              | 43×     |
+| `ul > li`                | 10.1 µs | 137 µs              | 14×     |
+| `.mw-heading ~ p`        | 5.4 µs  | 133 µs              | 25×     |
+| `a[href^='https']`       | 58.7 µs | 169 µs              | 2.9×    |
+| `li:nth-child(2n+1)`     | 8.4 µs  | 145 µs              | 17×     |
+| `a:not(.external)`       | 37.1 µs | 158 µs              | 4.3×    |
+| `h1, h2, h3, h4`         | 3.1 µs  | 406 µs              | 130×    |
+| `li:has(> a)`            | 32.4 µs | 163 µs              | 5.0×    |
+| `body div ul li a span`  | 240 µs  | 686 µs              | 2.9×    |
 
 Parsing a page and collecting every `a[href]` takes 1.85 ms with ours and 13.0 ms with
 scraper on Wikipedia (7.0×), and 1.51 ms against 11.8 ms on the WHATWG chapter (7.8×).
@@ -121,4 +121,5 @@ attribute, nth, `:not` and `:has` selectors and slower on single tags, ids and l
   table. It does not run the full WHATWG tree-construction algorithm: there is no adoption
   agency and no foster parenting. html5ever does, and it also allocates one reference-counted
   node per element.
-- `#id` selectors have no index, so the query visits every element.
+- Ids and class names share a 32-bit bloom filter per element, two bits each, so `#id` and
+  `.class` queries scan one column and test only the few elements that pass the filter.
