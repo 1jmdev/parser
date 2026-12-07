@@ -4,11 +4,7 @@ use std::{borrow::Cow, fmt, ops::Range};
 
 use engine::{Atom, Span};
 
-use crate::{
-    document::Document,
-    entities::Context,
-    tags::{ATTRS, attr},
-};
+use crate::{document::Document, entities::Context, names, tags::attr};
 
 /// What a node on the tape represents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,11 +19,32 @@ pub enum NodeKind {
 impl NodeKind {
     #[inline]
     pub(crate) const fn from_u8(kind: u8) -> Self {
-        match kind {
+        match kind & 0x7f {
             0 => Self::Element,
             1 => Self::Text,
             2 => Self::Comment,
             _ => Self::Doctype,
+        }
+    }
+}
+
+/// The namespace of an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Namespace {
+    #[default]
+    Html = 0,
+    Svg = 1,
+    MathMl = 2,
+}
+
+impl Namespace {
+    #[inline]
+    pub(crate) const fn from_u8(namespace: u8) -> Self {
+        match namespace {
+            0 => Self::Html,
+            1 => Self::Svg,
+            _ => Self::MathMl,
         }
     }
 }
@@ -59,6 +76,10 @@ impl<'d> Node<'d> {
 
     pub fn kind(self) -> NodeKind {
         self.document.kind(self.index)
+    }
+
+    pub fn namespace(self) -> Namespace {
+        self.document.namespace(self.index)
     }
 
     pub fn is_element(self) -> bool {
@@ -170,16 +191,21 @@ impl Iterator for Children<'_> {
 pub struct Attribute<'d> {
     document: &'d Document,
     atom: Atom,
-    name: Span,
+    namespace: Namespace,
     value: Span,
 }
 
 impl<'d> Attribute<'d> {
-    pub(crate) fn new(document: &'d Document, atom: Atom, name: Span, value: Span) -> Self {
+    pub(crate) fn new(
+        document: &'d Document,
+        atom: Atom,
+        namespace: Namespace,
+        value: Span,
+    ) -> Self {
         Self {
             document,
             atom,
-            name,
+            namespace,
             value,
         }
     }
@@ -188,11 +214,11 @@ impl<'d> Attribute<'d> {
         self.atom
     }
 
-    /// Returns the name: canonical lowercase for known attributes, as written otherwise.
+    /// Returns the qualified name: lowercase, with the SVG and MathML case adjustments on
+    /// foreign elements, such as `viewBox` or `xlink:href`.
     pub fn name(self) -> &'d str {
-        ATTRS
-            .name(self.atom)
-            .unwrap_or_else(|| self.document.source().text(self.name))
+        let name = self.document.attribute_name(self.atom);
+        names::attribute(self.namespace, name).unwrap_or(name)
     }
 
     /// Returns the value with character references decoded.
@@ -217,11 +243,16 @@ impl fmt::Debug for Attribute<'_> {
 pub struct Attributes<'d> {
     document: &'d Document,
     range: Range<u32>,
+    namespace: Namespace,
 }
 
 impl<'d> Attributes<'d> {
-    pub(crate) fn new(document: &'d Document, range: Range<u32>) -> Self {
-        Self { document, range }
+    pub(crate) fn new(document: &'d Document, range: Range<u32>, namespace: Namespace) -> Self {
+        Self {
+            document,
+            range,
+            namespace,
+        }
     }
 }
 
@@ -231,7 +262,7 @@ impl<'d> Iterator for Attributes<'d> {
     fn next(&mut self) -> Option<Attribute<'d>> {
         self.range
             .next()
-            .map(|index| self.document.attribute_at(index))
+            .map(|index| self.document.attribute_at(index, self.namespace))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
