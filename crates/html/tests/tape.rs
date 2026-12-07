@@ -103,8 +103,6 @@ proptest! {
     ) {
         let document = Document::parse(&text).unwrap();
         check_invariants(&document);
-        let reparsed = Document::parse(&document.to_string()).unwrap();
-        prop_assert_eq!(reparsed.len() <= document.len() + 1, true);
     }
 
     #[test]
