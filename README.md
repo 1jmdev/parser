@@ -9,7 +9,7 @@ programs that run over the HTML tape.
 | `engine` | padded `Source`, nibble-LUT byte classes, SIMD `Cursor`, const perfect-hash atoms, `Column` tapes, `Span`, `Workspace` |
 | `html`   | stop-set lexer fused with a WHATWG tree builder; output is a pre-order `Document` tape |
 | `css`    | SIMD stage 1 (strings and comments masked by prefix-XOR) plus an offset walker; lazy typed values and selectors |
-| `select` | right-to-left selector programs, SIMD candidate scans, `:has`, nth, and a stylesheet `Cascade` |
+| `select` | right-to-left selector programs, SIMD candidate scans, top-down descendant chains, `:has`, nth, and a stylesheet `Cascade` |
 
 ## Usage
 
@@ -58,18 +58,18 @@ AMD Ryzen 5 7535HS, rustc nightly, fat LTO. Median times.
 
 | input                  | size    | ours    | html5ever | speedup |
 | ---------------------- | ------- | ------- | --------- | ------- |
-| Wikipedia article      | 1.0 MB  | 1.61 ms | 13.4 ms   | 8.3×    |
-| WHATWG parsing chapter | 0.87 MB | 1.39 ms | 12.0 ms   | 8.6×    |
-| WHATWG full spec       | 16 MB   | 43.3 ms | 290 ms    | 6.7×    |
+| Wikipedia article      | 1.0 MB  | 1.68 ms | 13.0 ms   | 7.7×    |
+| WHATWG parsing chapter | 0.87 MB | 1.43 ms | 12.0 ms   | 8.4×    |
+| WHATWG full spec       | 16 MB   | 44.1 ms | 288 ms    | 6.5×    |
 
 ### CSS parsing
 
 | input         | size   | ours    | ours, values typed | cssparser |
 | ------------- | ------ | ------- | ------------------ | --------- |
-| normalize.css | 6 KB   | 6.7 µs  | 11.9 µs            | 15.6 µs   |
-| Bootstrap 5.3 | 281 KB | 397 µs  | 1.29 ms            | 1.05 ms   |
-| Bulma 1.0     | 763 KB | 893 µs  | 3.61 ms            | 2.36 ms   |
-| Tailwind 2.2  | 3.6 MB | 8.37 ms | 21.3 ms            | 15.1 ms   |
+| normalize.css | 6 KB   | 5.9 µs  | 8.8 µs             | 16.1 µs   |
+| Bootstrap 5.3 | 281 KB | 338 µs  | 760 µs             | 1.02 ms   |
+| Bulma 1.0     | 763 KB | 777 µs  | 1.98 ms            | 2.31 ms   |
+| Tailwind 2.2  | 3.6 MB | 6.90 ms | 9.92 ms            | 14.8 ms   |
 
 ### Selector queries
 
@@ -77,16 +77,16 @@ Wikipedia article.
 
 | selector                | ours    | selectors | speedup |
 | ----------------------- | ------- | --------- | ------- |
-| `a`                     | 17.0 µs | 121 µs    | 7.1×    |
-| `.reference`            | 13.3 µs | 135 µs    | 10×     |
-| `#content`              | 2.2 µs  | 117 µs    | 54×     |
-| `a.external.text`       | 23.5 µs | 124 µs    | 5.3×    |
-| `div p`                 | 2.9 µs  | 119 µs    | 41×     |
-| `ul > li`               | 10.0 µs | 127 µs    | 13×     |
-| `.mw-heading ~ p`       | 5.3 µs  | 122 µs    | 23×     |
-| `a[href^='https']`      | 59.8 µs | 152 µs    | 2.5×    |
-| `li:nth-child(2n+1)`    | 8.3 µs  | 135 µs    | 16×     |
-| `a:not(.external)`      | 36.4 µs | 147 µs    | 4.0×    |
-| `h1, h2, h3, h4`        | 3.2 µs  | 398 µs    | 123×    |
-| `li:has(> a)`           | 32.5 µs | 157 µs    | 4.8×    |
-| `body div ul li a span` | 240 µs  | 673 µs    | 2.8×    |
+| `a`                     | 4.2 µs  | 128 µs    | 31×     |
+| `.reference`            | 10.9 µs | 135 µs    | 12×     |
+| `#content`              | 1.9 µs  | 129 µs    | 67×     |
+| `a.external.text`       | 12.1 µs | 136 µs    | 11×     |
+| `div p`                 | 1.3 µs  | 132 µs    | 101×    |
+| `ul > li`               | 5.4 µs  | 138 µs    | 25×     |
+| `.mw-heading ~ p`       | 4.7 µs  | 133 µs    | 29×     |
+| `a[href^='https']`      | 32.6 µs | 161 µs    | 4.9×    |
+| `li:nth-child(2n+1)`    | 4.9 µs  | 147 µs    | 30×     |
+| `a:not(.external)`      | 25.8 µs | 161 µs    | 6.2×    |
+| `h1, h2, h3, h4`        | 3.1 µs  | 409 µs    | 132×    |
+| `li:has(> a)`           | 10.0 µs | 166 µs    | 17×     |
+| `body div ul li a span` | 8.8 µs  | 691 µs    | 79×     |
