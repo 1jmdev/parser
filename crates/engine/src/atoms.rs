@@ -46,9 +46,18 @@ impl Key {
     /// # Panics
     ///
     /// Panics when `end` lies beyond the input.
-    #[inline]
+    #[inline(always)]
     pub fn at(source: &Source, start: u32, end: u32, fold: bool) -> Self {
         let len = end - start;
+        if len <= 8 {
+            let word = source.load_u64(start) & u64::MAX.checked_shr(64 - 8 * len).unwrap_or(0);
+            let head = if fold { fold64(word) } else { word };
+            return Self {
+                head: u128::from(head),
+                tail: 0,
+                len,
+            };
+        }
         let block = source.block(start);
         let mut head = u128::from_le_bytes(*block.first_chunk().expect("a block holds 16 bytes"));
         if len < 16 {
@@ -197,7 +206,7 @@ impl<const N: usize, const S: usize, const P: usize> AtomTable<N, S, P> {
 
     /// Resolves a name given its key and bytes; `name` is only read for names longer than
     /// [`Key::EXACT_LEN`].
-    #[inline]
+    #[inline(always)]
     pub fn lookup(&self, key: &Key, name: &[u8]) -> Option<Atom> {
         if key.len == 0 {
             return None;
