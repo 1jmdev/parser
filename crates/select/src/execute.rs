@@ -166,6 +166,18 @@ impl<'d> Matcher<'d> {
                 .parent(node)
                 .is_some_and(|parent| self.run(rest, parent, scope)),
             Op::Ancestor => {
+                // A nearer matching ancestor accepts whatever a farther one would when only
+                // descendant steps follow, so the first hit decides without backtracking.
+                if let [Op::Match(test), Op::Ancestor | Op::Accept, ..] = rest {
+                    let mut current = node;
+                    while let Some(parent) = self.document.parent(current) {
+                        if self.test(test, parent) {
+                            return self.run(&rest[1..], parent, scope);
+                        }
+                        current = parent;
+                    }
+                    return false;
+                }
                 let mut current = node;
                 while let Some(parent) = self.document.parent(current) {
                     if self.run(rest, parent, scope) {
