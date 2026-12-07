@@ -101,10 +101,12 @@ impl Walker<'_> {
     fn terminate(&mut self, at: u32) {
         if let Some(colon) = self.colon
             && !self.stack.is_empty()
-            && self.source.byte(self.skip_blank(self.segment, colon)) != b'@'
         {
-            self.declaration(colon, at);
-            return;
+            let name_start = self.skip_blank(self.segment, colon);
+            if self.source.byte(name_start) != b'@' {
+                self.declaration(name_start, colon, at);
+                return;
+            }
         }
         let (start, end) = self.bounds(at);
         if start < end && self.source.byte(start) == b'@' {
@@ -200,14 +202,13 @@ impl Walker<'_> {
         rule
     }
 
-    fn declaration(&mut self, colon: u32, at: u32) {
-        let name_start = self.skip_blank(self.segment, colon);
+    fn declaration(&mut self, name_start: u32, colon: u32, at: u32) {
         let name_end = self.trim_name_end(name_start, colon);
         if name_start == name_end {
             return;
         }
-        let (_, value_end) = self.bounds(at);
-        let value_start = self.skip_blank(colon + 1, value_end.max(colon + 1));
+        let value_end = self.segment_end(colon + 1, at);
+        let value_start = self.skip_blank(colon + 1, value_end);
         let (value_end, important) = self.strip_important(value_start, value_end.max(value_start));
         let Some(&top) = self.stack.last() else {
             return;
@@ -250,19 +251,19 @@ impl Walker<'_> {
     /// Returns the current segment's bounds up to `at`, without surrounding whitespace and
     /// comments.
     fn bounds(&self, at: u32) -> (u32, u32) {
-        let mut end = at;
-        if let Some((trail, after)) = self.trail
-            && self.is_blank(after, at)
-        {
-            end = trail;
-        }
+        let end = self.segment_end(self.segment, at);
         let start = self.skip_blank(self.segment, end);
-        let trimmed = self
-            .source
-            .slice(start, end.max(start))
-            .trim_ascii_end()
-            .len() as u32;
-        (start, start + trimmed)
+        (start, end.max(start))
+    }
+
+    /// Returns the current segment's end up to `at`, without trailing whitespace and
+    /// comments, and no lower than `floor`.
+    fn segment_end(&self, floor: u32, at: u32) -> u32 {
+        let end = match self.trail {
+            Some((trail, after)) if self.is_blank(after, at) => trail.max(floor),
+            _ => at,
+        };
+        floor + self.source.slice(floor, end).trim_ascii_end().len() as u32
     }
 
     /// Trims whitespace and comments from the end of a property name, which holds no strings.
@@ -279,20 +280,21 @@ impl Walker<'_> {
 
     /// Skips whitespace and comments forward from `at`, stopping at `end`.
     fn skip_blank(&self, mut at: u32, end: u32) -> u32 {
-        loop {
-            while at < end && self.source.byte(at).is_ascii_whitespace() {
-                at += 1;
-            }
-            if at + 1 < end && self.source.slice(at, at + 2) == b"/*" {
-                let rest = self.source.slice(at + 2, end);
-                at = rest
-                    .windows(2)
-                    .position(|pair| pair == b"*/")
-                    .map_or(end, |close| at + 4 + close as u32);
-            } else {
-                return at.min(end);
+        while at < end {
+            match self.source.byte(at) {
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0c => at += 1,
+                b'/' if self.source.byte(at + 1) == b'*' && at + 1 < end => {
+                    at = self
+                        .source
+                        .slice(at + 2, end)
+                        .windows(2)
+                        .position(|pair| pair == b"*/")
+                        .map_or(end, |close| at + 4 + close as u32);
+                }
+                _ => break,
             }
         }
+        at.min(end)
     }
 
     fn is_blank(&self, start: u32, end: u32) -> bool {
