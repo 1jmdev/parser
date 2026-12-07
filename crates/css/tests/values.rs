@@ -112,7 +112,8 @@ fn functions_strings_and_urls_nest() {
         r#"a{background:url( "a b.png" ) url(c.png) var(--x, calc(1px + 2%)) "q\"s" #main}"#,
     )
     .unwrap();
-    let components = sheet.declaration(0).value().components();
+    let value = sheet.declaration(0).value();
+    let components = value.components();
     let text = |component: &Component| match component {
         Component::Url(span) | Component::String(span) | Component::Hash(span) => {
             sheet.text(*span).into_owned()
@@ -125,12 +126,12 @@ fn functions_strings_and_urls_nest() {
         panic!("expected a function, found {:?}", components[2]);
     };
     assert_eq!(var.name, css::function::VAR);
-    assert_eq!(var.arguments.len(), 3);
-    let Component::Function(calc) = &var.arguments[2] else {
+    assert_eq!(value.arguments(var).len(), 3);
+    let Component::Function(calc) = &value.arguments(var)[2] else {
         panic!("expected calc");
     };
     assert_eq!(
-        calc.arguments[..],
+        value.arguments(calc),
         [
             Component::Dimension(1.0, Unit::Px),
             Component::Delimiter('+'),

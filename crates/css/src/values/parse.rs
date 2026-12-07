@@ -1,5 +1,7 @@
 //! Tokenizes a declaration value into components on first read.
 
+use std::cell::Cell;
+
 use engine::{Atom, Key, Source, Span};
 
 use super::{
@@ -12,6 +14,14 @@ use super::{
 };
 use crate::names::{FUNCTIONS, KEYWORDS, keyword};
 
+thread_local! {
+    /// Components of the values being parsed, reused across calls; function arguments sit
+    /// above their caller's components until the function closes.
+    static STACK: Cell<Vec<Component>> = const { Cell::new(Vec::new()) };
+    /// Arguments of closed functions, in the order the functions closed.
+    static NESTED: Cell<Vec<Component>> = const { Cell::new(Vec::new()) };
+}
+
 /// Parses the value at `span` with the grammar of `property`.
 pub(crate) fn parse(source: &Source, span: Span, property: Atom) -> Value {
     let mut parser = Parser {
@@ -19,33 +29,57 @@ pub(crate) fn parse(source: &Source, span: Span, property: Atom) -> Value {
         position: span.start(),
         end: span.end(),
         grammar: grammar::of(property),
+        stack: STACK.take(),
+        nested: NESTED.take(),
     };
-    Value::new(parser.list(false))
+    parser.list(false);
+    let value = Value::new(&parser.stack, &parser.nested);
+    parser.stack.clear();
+    parser.nested.clear();
+    STACK.set(parser.stack);
+    NESTED.set(parser.nested);
+    value
 }
+
+/// Bytes that continue an identifier, escapes aside.
+const IDENT: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let value = byte as u8;
+        table[byte] =
+            value.is_ascii_alphanumeric() || value == b'-' || value == b'_' || value >= 0x80;
+        byte += 1;
+    }
+    table
+};
 
 struct Parser<'s> {
     source: &'s Source,
     position: u32,
     end: u32,
     grammar: Grammar,
+    stack: Vec<Component>,
+    nested: Vec<Component>,
 }
 
 impl Parser<'_> {
-    fn list(&mut self, nested: bool) -> Vec<Component> {
-        let mut components = Vec::new();
+    /// Pushes components until the end, or until the closing parenthesis when `nested`.
+    fn list(&mut self, nested: bool) {
         loop {
             self.skip_trivia();
             let Some(byte) = self.peek(0) else {
-                return components;
+                return;
             };
             if byte == b')' {
                 self.position += 1;
                 if nested {
-                    return components;
+                    return;
                 }
                 continue;
             }
-            components.push(self.component(byte));
+            let component = self.component(byte);
+            self.stack.push(component);
         }
     }
 
@@ -134,16 +168,19 @@ impl Parser<'_> {
             self.position += 1;
             return self.function(Span::new(start, end), name);
         }
+        if name.starts_with(b"--") {
+            return Component::Ident(Span::new(start, end));
+        }
         let key = Key::at(self.source, start, end, true);
-        if self.grammar != Grammar::Raw {
-            if let Some(atom) = COLOR_NAMES.lookup(&key, name) {
-                return Component::Color(NAMED_COLORS[atom.0 as usize]);
-            }
-            if KEYWORDS.lookup(&key, name) == Some(keyword::TRANSPARENT) {
-                return Component::Color(Rgba::TRANSPARENT);
-            }
+        if self.grammar != Grammar::Raw
+            && let Some(atom) = COLOR_NAMES.lookup(&key, name)
+        {
+            return Component::Color(NAMED_COLORS[atom.0 as usize]);
         }
         match KEYWORDS.lookup(&key, name) {
+            Some(keyword::TRANSPARENT) if self.grammar != Grammar::Raw => {
+                Component::Color(Rgba::TRANSPARENT)
+            }
             Some(atom) => Component::Keyword(atom),
             None => Component::Ident(Span::new(start, end)),
         }
@@ -153,21 +190,27 @@ impl Parser<'_> {
         if name.eq_ignore_ascii_case(b"url") {
             return self.url();
         }
-        let arguments = self.list(true);
+        let start = self.stack.len();
+        self.list(true);
         let mut lower = [0u8; 4];
         if name.len() <= 4 {
             for (slot, byte) in lower.iter_mut().zip(name) {
                 *slot = byte.to_ascii_lowercase();
             }
-            if let Some(color) = color::function(&lower[..name.len()], &arguments) {
+            if let Some(color) = color::function(&lower[..name.len()], &self.stack[start..]) {
+                self.stack.truncate(start);
                 return Component::Color(color);
             }
         }
         let key = Key::at(self.source, span.start(), span.end(), true);
+        let offset = self.nested.len() as u32;
+        self.nested.extend_from_slice(&self.stack[start..]);
+        self.stack.truncate(start);
         Component::Function(Function {
             name: FUNCTIONS.lookup(&key, name).unwrap_or(Atom::NONE),
             span,
-            arguments: arguments.into_boxed_slice(),
+            start: offset,
+            len: self.nested.len() as u32 - offset,
         })
     }
 
@@ -211,13 +254,11 @@ impl Parser<'_> {
     }
 
     fn ident_end(&self, mut at: u32) -> u32 {
-        while let Some(byte) = self.byte(at) {
-            if byte == b'\\' {
-                at += 2;
-            } else if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || byte >= 0x80 {
-                at += 1;
-            } else {
-                break;
+        while at < self.end {
+            match self.source.byte(at) {
+                byte if IDENT[byte as usize] => at += 1,
+                b'\\' => at += 2,
+                _ => break,
             }
         }
         at.min(self.end)
