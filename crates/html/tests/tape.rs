@@ -1,9 +1,9 @@
-use html::{Atom, Document, NodeKind, Workspace, tag};
+use html::{Atom, Document, Namespace, NodeKind, Workspace, tag};
 use proptest::prelude::*;
 
 #[test]
 fn design_example_produces_documented_tape() {
-    let document = Document::parse("<ul><li>a<li>b</ul><p>x").unwrap();
+    let document = body("<ul><li>a<li>b</ul><p>x");
     let rows: Vec<_> = (0..document.len())
         .map(|node| {
             (
@@ -33,7 +33,7 @@ fn design_example_produces_documented_tape() {
 
 #[test]
 fn navigation_follows_subtree_ranges() {
-    let document = Document::parse("<div><a></a><b><i></i></b>t</div><hr>").unwrap();
+    let document = body("<div><a></a><b><i></i></b>t</div><hr>");
     assert_eq!(document.roots().collect::<Vec<_>>(), [0, 5]);
     assert_eq!(document.children(0).collect::<Vec<_>>(), [1, 2, 4]);
     assert_eq!(document.first_child(2), Some(3));
@@ -63,12 +63,12 @@ fn reparsing_with_a_workspace_matches_a_fresh_parse() {
 
 #[test]
 fn custom_elements_get_dynamic_atoms_shared_by_name() {
-    let document = Document::parse("<my-el></my-el><MY-EL></my-el><x-other>").unwrap();
+    let document = body("<my-el></my-el><MY-EL></my-el><x-other>");
     assert!(!document.atom(0).is_static());
     assert_eq!(document.atom(0), document.atom(1));
     assert_ne!(document.atom(0), document.atom(2));
     assert_eq!(document.tag_atom("My-El"), Some(document.atom(0)));
-    assert_eq!(document.name(1), "MY-EL");
+    assert_eq!(document.name(1), "my-el");
     assert_eq!(document.end(0), 1);
 }
 
@@ -101,13 +101,13 @@ proptest! {
     fn arbitrary_markup_yields_a_well_formed_tape(
         text in "(<(/)?(p|li|ul|td|tr|table|div|b|i|a|span|svg|script|title|x-y|h1|h2|select|option)( [a-z]{1,3}(=('[^']*'|\"[^\"]*\"|[a-z&;]*))?)*( /)?>|[a-z &;<>]{0,6}|<!--[a-z-]{0,5}-->|<!doctype html>){0,40}"
     ) {
-        let document = Document::parse(&text).unwrap();
+        let document = body(&text);
         check_invariants(&document);
     }
 
     #[test]
     fn any_text_parses_without_panicking(text in "\\PC{0,200}") {
-        let document = Document::parse(&text).unwrap();
+        let document = body(&text);
         check_invariants(&document);
         for node in 0..document.len() {
             let _ = document.text(node);
@@ -116,4 +116,8 @@ proptest! {
             }
         }
     }
+}
+
+fn body(text: &str) -> Document {
+    Document::parse_fragment(text, Namespace::Html, "body").unwrap()
 }
