@@ -41,6 +41,12 @@ impl<T> Column<T> {
         self.0.clear();
     }
 
+    /// Keeps the first `len` values.
+    #[inline]
+    pub fn truncate(&mut self, len: u32) {
+        self.0.truncate(len as usize);
+    }
+
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
         self.0.reserve(additional);
