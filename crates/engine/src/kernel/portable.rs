@@ -24,34 +24,38 @@ pub(super) fn prefix_xor(mut bits: u64) -> u64 {
     bits
 }
 
-pub(super) fn find_u16(haystack: &[u16], needle: u16) -> Option<usize> {
-    find_by(haystack, |value| value == needle)
-}
-
-pub(super) fn find_superset_u32(haystack: &[u32], mask: u32) -> Option<usize> {
-    find_by(haystack, |value| value & mask == mask)
-}
-
-/// Tests sixteen elements per step without early exit inside the step, which lets the
-/// compiler turn each step into vector compares.
-fn find_by<T: Copy>(haystack: &[T], test: impl Fn(T) -> bool) -> Option<usize> {
-    let mut chunks = haystack.chunks_exact(16);
-    let mut offset = 0;
-    for chunk in &mut chunks {
-        let hits = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |hits, (index, &value)| {
-                hits | (u32::from(test(value)) << index)
-            });
-        if hits != 0 {
-            return Some(offset + hits.trailing_zeros() as usize);
-        }
-        offset += 16;
-    }
-    chunks
-        .remainder()
+/// Visits every index whose pair of elements passes `test`, in order, until `visit` returns
+/// false; returns whether the scan finished. Both columns must have the same length. Each
+/// step tests 32 pairs without early exit, which lets the compiler turn it into vector
+/// compares and a mask.
+#[inline(always)]
+pub(super) fn scan<A: Copy, B: Copy>(
+    first: &[A],
+    second: &[B],
+    test: impl Fn(A, B) -> bool,
+    mut visit: impl FnMut(usize) -> bool,
+) -> bool {
+    let second = &second[..first.len()];
+    let chunks = first
+        .as_chunks::<32>()
+        .0
         .iter()
-        .position(|&value| test(value))
-        .map(|index| offset + index)
+        .zip(second.as_chunks::<32>().0);
+    for (number, (left, right)) in chunks.enumerate() {
+        let mut hits = left
+            .iter()
+            .zip(right)
+            .enumerate()
+            .fold(0u32, |hits, (index, (&a, &b))| {
+                hits | (u32::from(test(a, b)) << index)
+            });
+        while hits != 0 {
+            if !visit(number * 32 + hits.trailing_zeros() as usize) {
+                return false;
+            }
+            hits &= hits - 1;
+        }
+    }
+    let offset = first.len() / 32 * 32;
+    (offset..first.len()).all(|index| !test(first[index], second[index]) || visit(index))
 }

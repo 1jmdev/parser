@@ -145,33 +145,57 @@ impl Kernel {
         }
     }
 
-    /// Returns the index of the first element equal to `needle`.
+    /// Visits the index of every element equal to `needle`, in order, until `visit` returns
+    /// false; returns whether the scan finished.
     #[inline]
-    pub fn find_u16(self, haystack: &[u16], needle: u16) -> Option<usize> {
-        match self.0 {
-            // SAFETY: sse2 is part of the x86_64 baseline.
-            #[cfg(target_arch = "x86_64")]
-            Level::Ssse3 => unsafe { x86_64::find_u16_sse2(haystack, needle) },
-            // SAFETY: both levels are only built after avx2 was detected.
-            #[cfg(target_arch = "x86_64")]
-            Level::Avx2 | Level::Avx512 => unsafe { x86_64::find_u16_avx2(haystack, needle) },
-            _ => portable::find_u16(haystack, needle),
-        }
+    pub fn scan_u16(self, haystack: &[u16], needle: u16, visit: impl FnMut(usize) -> bool) -> bool {
+        self.scan(haystack, haystack, |value, _| value == needle, visit)
     }
 
-    /// Returns the index of the first element containing every bit of `mask`.
+    /// Visits the index of every element containing every bit of `mask`, in order, until
+    /// `visit` returns false; returns whether the scan finished.
     #[inline]
-    pub fn find_superset_u32(self, haystack: &[u32], mask: u32) -> Option<usize> {
+    pub fn scan_superset_u32(
+        self,
+        haystack: &[u32],
+        mask: u32,
+        visit: impl FnMut(usize) -> bool,
+    ) -> bool {
+        self.scan(haystack, haystack, |value, _| value & mask == mask, visit)
+    }
+
+    /// Visits every index where `tags` holds `tag` and `blooms` holds every bit of `mask`, in
+    /// order, until `visit` returns false; returns whether the scan finished.
+    #[inline]
+    pub fn scan_tagged(
+        self,
+        tags: &[u16],
+        tag: u16,
+        blooms: &[u32],
+        mask: u32,
+        visit: impl FnMut(usize) -> bool,
+    ) -> bool {
+        self.scan(
+            tags,
+            blooms,
+            |value, bloom| value == tag && bloom & mask == mask,
+            visit,
+        )
+    }
+
+    #[inline]
+    fn scan<A: Copy, B: Copy>(
+        self,
+        first: &[A],
+        second: &[B],
+        test: impl Fn(A, B) -> bool,
+        visit: impl FnMut(usize) -> bool,
+    ) -> bool {
         match self.0 {
-            // SAFETY: sse2 is part of the x86_64 baseline.
-            #[cfg(target_arch = "x86_64")]
-            Level::Ssse3 => unsafe { x86_64::find_superset_u32_sse2(haystack, mask) },
             // SAFETY: both levels are only built after avx2 was detected.
             #[cfg(target_arch = "x86_64")]
-            Level::Avx2 | Level::Avx512 => unsafe {
-                x86_64::find_superset_u32_avx2(haystack, mask)
-            },
-            _ => portable::find_superset_u32(haystack, mask),
+            Level::Avx2 | Level::Avx512 => unsafe { x86_64::scan_avx2(first, second, test, visit) },
+            _ => portable::scan(first, second, test, visit),
         }
     }
 }

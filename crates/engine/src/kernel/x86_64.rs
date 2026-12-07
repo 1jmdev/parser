@@ -1,17 +1,15 @@
 //! SSSE3, AVX2 and AVX-512 kernels.
 
 use std::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi8, _mm_and_si128, _mm_castsi128_ps, _mm_clmulepi64_si128,
-    _mm_cmpeq_epi16, _mm_cmpeq_epi32, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_movemask_epi8,
-    _mm_movemask_ps, _mm_set_epi64x, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
-    _mm_shuffle_epi8, _mm_srli_epi16, _mm256_add_epi8, _mm256_and_si256,
-    _mm256_broadcastsi128_si256, _mm256_castsi256_ps, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32,
-    _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_movemask_ps, _mm256_set1_epi8,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm512_and_si512,
-    _mm512_broadcast_i32x4, _mm512_loadu_si512, _mm512_set1_epi8, _mm512_shuffle_epi8,
-    _mm512_srli_epi16, _mm512_test_epi8_mask,
+    __m128i, __m256i, _mm_add_epi8, _mm_and_si128, _mm_clmulepi64_si128, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_movemask_epi8, _mm_set_epi64x, _mm_set1_epi8, _mm_shuffle_epi8,
+    _mm_srli_epi16, _mm256_add_epi8, _mm256_and_si256, _mm256_broadcastsi128_si256,
+    _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_shuffle_epi8,
+    _mm256_srli_epi16, _mm512_and_si512, _mm512_broadcast_i32x4, _mm512_loadu_si512,
+    _mm512_set1_epi8, _mm512_shuffle_epi8, _mm512_srli_epi16, _mm512_test_epi8_mask,
 };
 
+use super::portable;
 use crate::classes::ClassTable;
 
 /// # Safety
@@ -113,86 +111,19 @@ pub(super) unsafe fn prefix_xor(bits: u64) -> u64 {
     _mm_cvtsi128_si64(product).cast_unsigned()
 }
 
-/// # Safety
+/// Runs the portable scan compiled for avx2, which widens its compares to 32 bytes.
 ///
-/// The CPU must support sse2.
-#[target_feature(enable = "sse2")]
-pub(super) unsafe fn find_u16_sse2(haystack: &[u16], needle: u16) -> Option<usize> {
-    let wanted = _mm_set1_epi16(needle.cast_signed());
-    let mut chunks = haystack.chunks_exact(8);
-    let mut offset = 0;
-    for chunk in &mut chunks {
-        // SAFETY: the chunk holds exactly eight `u16`, which is 16 bytes.
-        let values = unsafe { _mm_loadu_si128(chunk.as_ptr().cast()) };
-        let hits = _mm_movemask_epi8(_mm_cmpeq_epi16(values, wanted)).cast_unsigned();
-        if hits != 0 {
-            return Some(offset + hits.trailing_zeros() as usize / 2);
-        }
-        offset += 8;
-    }
-    tail(chunks.remainder(), offset, |value| value == needle)
-}
-
 /// # Safety
 ///
 /// The CPU must support avx2.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn find_u16_avx2(haystack: &[u16], needle: u16) -> Option<usize> {
-    let wanted = _mm256_set1_epi16(needle.cast_signed());
-    let mut chunks = haystack.chunks_exact(16);
-    let mut offset = 0;
-    for chunk in &mut chunks {
-        // SAFETY: the chunk holds exactly sixteen `u16`, which is 32 bytes.
-        let values = unsafe { _mm256_loadu_si256(chunk.as_ptr().cast()) };
-        let hits = _mm256_movemask_epi8(_mm256_cmpeq_epi16(values, wanted)).cast_unsigned();
-        if hits != 0 {
-            return Some(offset + hits.trailing_zeros() as usize / 2);
-        }
-        offset += 16;
-    }
-    tail(chunks.remainder(), offset, |value| value == needle)
-}
-
-/// # Safety
-///
-/// The CPU must support sse2.
-#[target_feature(enable = "sse2")]
-pub(super) unsafe fn find_superset_u32_sse2(haystack: &[u32], mask: u32) -> Option<usize> {
-    let wanted = _mm_set1_epi32(mask.cast_signed());
-    let mut chunks = haystack.chunks_exact(4);
-    let mut offset = 0;
-    for chunk in &mut chunks {
-        // SAFETY: the chunk holds exactly four `u32`, which is 16 bytes.
-        let values = unsafe { _mm_loadu_si128(chunk.as_ptr().cast()) };
-        let equal = _mm_cmpeq_epi32(_mm_and_si128(values, wanted), wanted);
-        let hits = _mm_movemask_ps(_mm_castsi128_ps(equal)).cast_unsigned();
-        if hits != 0 {
-            return Some(offset + hits.trailing_zeros() as usize);
-        }
-        offset += 4;
-    }
-    tail(chunks.remainder(), offset, |value| value & mask == mask)
-}
-
-/// # Safety
-///
-/// The CPU must support avx2.
-#[target_feature(enable = "avx2")]
-pub(super) unsafe fn find_superset_u32_avx2(haystack: &[u32], mask: u32) -> Option<usize> {
-    let wanted = _mm256_set1_epi32(mask.cast_signed());
-    let mut chunks = haystack.chunks_exact(8);
-    let mut offset = 0;
-    for chunk in &mut chunks {
-        // SAFETY: the chunk holds exactly eight `u32`, which is 32 bytes.
-        let values = unsafe { _mm256_loadu_si256(chunk.as_ptr().cast()) };
-        let equal = _mm256_cmpeq_epi32(_mm256_and_si256(values, wanted), wanted);
-        let hits = _mm256_movemask_ps(_mm256_castsi256_ps(equal)).cast_unsigned();
-        if hits != 0 {
-            return Some(offset + hits.trailing_zeros() as usize);
-        }
-        offset += 8;
-    }
-    tail(chunks.remainder(), offset, |value| value & mask == mask)
+pub(super) unsafe fn scan_avx2<A: Copy, B: Copy>(
+    first: &[A],
+    second: &[B],
+    test: impl Fn(A, B) -> bool,
+    visit: impl FnMut(usize) -> bool,
+) -> bool {
+    portable::scan(first, second, test, visit)
 }
 
 #[target_feature(enable = "ssse3")]
@@ -209,10 +140,4 @@ fn lookup_avx2(bytes: __m256i, lo: __m256i, hi: __m256i, nibble: __m256i) -> __m
         _mm256_shuffle_epi8(lo, _mm256_and_si256(bytes, nibble)),
         _mm256_shuffle_epi8(hi, _mm256_and_si256(_mm256_srli_epi16::<4>(bytes), nibble)),
     )
-}
-
-fn tail<T: Copy>(rest: &[T], offset: usize, test: impl Fn(T) -> bool) -> Option<usize> {
-    rest.iter()
-        .position(|&value| test(value))
-        .map(|index| offset + index)
 }
