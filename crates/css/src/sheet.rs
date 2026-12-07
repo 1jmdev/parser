@@ -108,7 +108,7 @@ impl Sheet {
     /// Fails only when the input exceeds [`engine::MAX_LEN`].
     pub fn parse(text: &str) -> Result<Self> {
         let mut sheet = Self::default();
-        sheet.parse_with(&mut Workspace::new(), text)?;
+        Workspace::with_shared(|workspace| sheet.parse_with(workspace, text))?;
         Ok(sheet)
     }
 

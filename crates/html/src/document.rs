@@ -114,7 +114,7 @@ impl Document {
     /// Fails only when the input exceeds [`engine::MAX_LEN`].
     pub fn parse(text: &str) -> Result<Self> {
         let mut document = Self::default();
-        document.parse_with(&mut Workspace::new(), text)?;
+        Workspace::with_shared(|workspace| document.parse_with(workspace, text))?;
         Ok(document)
     }
 
@@ -143,7 +143,7 @@ impl Document {
             context: Some((namespace, context)),
             ..Options::default()
         };
-        document.parse_with_options(&mut Workspace::new(), text, options)?;
+        Workspace::with_shared(|workspace| document.parse_with_options(workspace, text, options))?;
         Ok(document)
     }
 
