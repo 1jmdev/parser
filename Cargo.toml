@@ -8,8 +8,13 @@ version = "0.1.0"
 license = "MIT"
 
 [workspace.dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+cssparser = "0.38"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 proptest = { version = "1", default-features = false, features = ["std"] }
 rayon = "1"
+scraper = "0.29"
 thiserror = "2"
 
 css = { path = "crates/css" }

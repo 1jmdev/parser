@@ -1,0 +1,30 @@
+[package]
+name = "benchmark"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+criterion.workspace = true
+css.workspace = true
+html.workspace = true
+select.workspace = true
+
+[dev-dependencies]
+cssparser.workspace = true
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
+scraper.workspace = true
+
+[[bench]]
+name = "html"
+harness = false
+
+[[bench]]
+name = "css"
+harness = false
+
+[[bench]]
+name = "select"
+harness = false
